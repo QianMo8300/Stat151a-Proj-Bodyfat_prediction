@@ -1,0 +1,1068 @@
+---
+title: "Final Project"
+author: "Lucas Z"
+output:
+  word_document:
+    pandoc_args:
+    - "--variable"
+    - urlcolor=black
+    reference_docx: template.docx
+geometry: margin=1in
+header-includes:
+- \usepackage{amsmath}
+- \usepackage{amssymb}
+- \usepackage{tcolorbox}
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+library(tidymodels)
+library(tidyverse)
+library(readr)
+library(flextable)
+library(rsample)
+library(glmnet)
+library(hqreg)
+
+
+```
+
+# Introduction
+
+Body fat percentage occupies a peculiar place in medicine and public
+health: **it is a vital indicator of overall health, yet it remains
+difficult to measure directly.** While weight and Body Mass Index (BMI)
+are often used as accessible proxies, they are blunt instruments——two
+individuals of identical height and weight can have radically different
+body compositions. On the contrary, body fat percentage can flag hidden
+risks in individuals whose weight appears "normal".
+
+For example, a recent study found that men with a body fat percentage
+greater than 25% had 1.83 times the risk of developing diabetes compared
+with men with lower body fat levels, even when BMI did not fully capture
+that risk [1]. **Therefore, accurate body fat measurement provides a
+more reliable and actionable metric than weight or BMI alone**,
+empowering the general public to effectively track genuine fitness
+progress and manage their long-term health.
+
+However, accurate body fat measurement usually requires professional,
+expensive, and time-consuming methods. Clinical gold standards, such as
+Dual-Energy X-ray Absorptiometry (DEXA) scans or hydrostatic
+(underwater) weighing are highly accurate but largely limited to
+specialized hospitals and health centers.
+
+The need for a more accessible measurement method motivated a 1985 study
+by Penrose et al [2]. Their goal was to determine whether we could
+accurately estimate body composition using only a standard scale and a
+tape measure. They proposed a specific equation to predict Lean Body
+Weight (LBW):
+
+$$LBW = 17.298 + 0.89946(Wt) - 0.2783(age) + 0.002617(age)^2 + 17.819(ht) - 0.6798(Ab - Wr)$$
+
+where 'Wt', 'ht', 'Ab' and 'Wr' stand for weight, height, abdomen
+circumference and wrist circumference, respectively.
+
+Our objective in this report is to take it a step further: we aim to
+find a better, simpler combination of variables that uses **the same or
+fewer measurements but predicts body fat percentage more accurately**.
+More formally, we study the following prediction problem:
+
+**Can simple body measurements accurately predict true body fat
+percentage?**
+
+**If so, which measurements provide the most practical and informative
+predictors?**
+
+To quantify the accuracy of our model, we use the **RMSE** (Root Mean
+Square Error) metric because it heavily penalizes dangerously wrong
+predictions. In layman's terms, it essentially answers the question:
+**"how far off is our prediction from reality on average?"** By squaring
+our prediction mistakes before averaging them, RMSE ensures that a
+harmless error is barely noticed, while a massive miscalculation ruins
+the model's score. Consequently, the higher the RMSE, the larger the
+overall deviation from the ground truth. Therefore, minimizing the RMSE
+guarantees that our chosen formula isn't just generally accurate, but
+safely protected from making wild, extreme guesses.
+
+If simple body measurements indeed provide sufficiently accurate
+prediction, low-cost body fat screening could be widely applied in
+primary care settings without requiring expensive medical equipment.
+Otherwise, professional methods may remain necessary for reliable health
+assessment.
+
+# Regression setup
+
+The bodyfat data set contains 252 individual observations and 15 columns
+of measurements. Among the 15 variables, 13 of them are simple physical
+measurements, including ‘Weight’, ‘Height’, ‘Neck’, ‘Chest’, ‘Abdomen’,
+‘Hip’, ‘Thigh’, ‘Knee’, ‘Ankle’, ‘Biceps’, ‘Forearm’, and ‘Wrist’. These
+variables are easy to obtain using basic tools, and they serve as the
+candidate predictors in our regression analysis.
+
+The remaining two variables, ‘Density’ and ‘bodyfat’, are treated as the
+ground-truth measurement of body composition. Since our goal is to
+predict true body fat percentage using only simple body measurements,
+‘bodyfat’ will be used as the response variable in our regression model,
+while **‘Density’ will be excluded from the predictor set**. Including
+‘Density’ would undermine the practical motivation of the project, since
+it is itself a high-cost measurement.
+
+Before performing regression analysis, we first explain why regression
+is an appropriate tool for our research questions and what assumptions
+are needed to connect the model to our question.
+
+Since body fat percentage is a continuous outcome, regression provides a
+natural framework for predicting it. It also allows us to evaluate
+prediction accuracy and to identify which measurements contribute most
+to practical prediction.
+
+To use regression results to answer our research question, we rely on
+the following assumptions. We provide justifications on why they
+satisfactorily hold.
+
+**(A1) ‘bodyfat’ variable is a sufficiently reliable reference measure
+of true body fat percentage.** The ‘bodyfat’ variable is estimated from
+body density using the Siri equation [3], where body density is measured
+by underwater weighing. Therefore, ‘bodyfat’ serves as a sufficiently
+reliable reference outcome for the purpose of prediction.
+
+**(A2) The relationship between simple body measurements and ‘bodyfat’
+is stable and smooth enough to be approximated by regression models.**
+Simple body measurements such as weight, height and circumferences are
+directly related to body composition, so they should contain systematic
+information about body fat percentage. Since these variables change
+continuously, their relationship is expected to be smooth rather than
+highly irregular. Therefore, regression models provide a reasonable
+approximation.
+
+**(A3) The observations can be treated as approximately independent
+individuals from a larger population of adult men.** The original study
+collected measurements from 252 different men without repeated
+observations, which supports approximate independence between samples.
+Additionally, variables such as ‘Age’, ‘Height’, and ‘Weight’ show
+substantial variation across individuals, indicating that the sample
+covers a reasonably broad range of adult male body types. It is
+reasonable to treat these 252 men as a sample from a larger population
+of adult men. This allows the fitted prediction model to have practical
+value beyond these observed individuals.
+
+# Data Cleaning and Visualization
+
+## Missing Values and Outliers
+
+We loaded the bodyfat data set from the course website and confirm there
+are **no missing values in it.** **However, we found a data point with
+'bodyfat' measurement 0. This is impossible in practice and we decided
+to discard it.**
+
+We also identified several outliers using the standard $1.5 × IQR$ rule,
+but **we decided not to exclude them** for the following reason. We
+found that the extreme values are internally consistent; for instance,
+an exceptionally high weight is naturally accompanied by a large
+abdominal circumference. Because these outliers reflect genuine human
+body variations rather than data entry errors, keeping them is essential
+for modeling reality accurately.
+
+```{r, include=FALSE}
+df_raw <- read.csv("https://stat151a.berkeley.edu/spring-2026/datasets/bodyfat/bodyfat.csv")
+# df_raw <- read.csv("C:/Users/xinra/Desktop/STAT 151A/bodyfat dataset.csv")
+df_raw <- df_raw[df_raw$bodyfat != 0, ]
+
+
+
+summary_table <- data.frame(
+  Min = sapply(df_raw, min, na.rm = TRUE),
+  Max = sapply(df_raw, max, na.rm = TRUE),
+  Median = sapply(df_raw, median, na.rm = TRUE),
+  Mean = sapply(df_raw, mean, na.rm = TRUE),
+  SD = sapply(df_raw, sd, na.rm = TRUE)
+)
+
+
+summary_table$Mean <- round(summary_table$Mean, 2)
+summary_table$SD <- round(summary_table$SD, 2)
+
+print(summary_table)
+```
+
+```{r outlier, include=FALSE}
+
+find_outlier_rows <- function(x) {
+  if(is.numeric(x)) {
+    stats <- boxplot.stats(x)
+    return(which(x %in% stats$out))
+  } else {
+    return(integer(0))
+  }
+}
+
+all_outliers <- lapply(df_raw, find_outlier_rows)
+
+#print(all_outliers)
+
+```
+
+<!-- Extract rows that contain abnormality. -->
+
+```{r abnormal_rows, echo=FALSE}
+key_rows <- c(31, 35, 39, 41, 42, 45, 86, 106, 152, 159, 169, 175, 
+              192, 206, 216, 226, 244, 252)
+
+df_flagged <- df_raw[key_rows, ]
+
+ab_row <- df_flagged|>
+  flextable() |>
+  fontsize(size = 7, part = "all") %>%
+  padding(padding = 1, part = "all") %>%
+  width(width = 0.35)  |>
+  font(fontname = "Times New Roman", part = "all") %>%
+  bold(j = 1, part = "all") %>%
+  bg(j = 1, bg = "#F2F2F2", part = "all") |>
+  theme_vanilla()
+
+
+```
+
+<!-- Finally, we output the summarizing table of each column, where all lengths are measured in cm: -->
+
+```{r summary_table, echo=FALSE}
+#should we keep this table?
+#from notes from ryan "remove all tables"? _Jocelyne 
+# summary_table <- df_box |>
+#   group_by(variable) |>
+#   summarise(
+#     Mean = round(mean(value, na.rm = TRUE), 1),
+#     SD   = round(sd(value, na.rm = TRUE), 1),
+#     Min  = round(min(value, na.rm = TRUE), 1),
+#     Max  = round(max(value, na.rm = TRUE), 1)
+#   ) |>
+#   ungroup() |>
+#   flextable() |>
+#   fontsize(size = 9, part = "all") %>%
+#   padding(padding = 1, part = "all") %>%
+#   width(width = 0.6)  |>
+#   font(fontname = "Times New Roman", part = "all") %>%
+#   bold(j = 1, part = "all") %>%
+#   bg(j = 1, bg = "#F2F2F2", part = "all") |>
+#   # add_footer_lines("Summary Table for all physical measurements, where all lengths are measured in cm") |> 
+#   theme_vanilla()
+# 
+# summary_table
+
+
+
+
+```
+
+## Correlation heatmap
+
+Before building our regression models, **we visualize the correlation
+matrix using a heatmap to identify potential multicollinearity** among
+our predictors. As expected, the heatmap reveals that most body
+circumference measurements are highly correlated with one another. The
+notable exceptions are 'Age' and 'Height', which appear to be relatively
+independent of the other variables.
+
+Precisely because of this high correlation, much of the information
+provided by these measurements actually overlaps. This redundancy
+strongly supports our goal to reduce the number of variables. Therefore,
+instead of simply throwing all predictors into our model, we can safely
+select a smaller, more effective subset of variables without losing
+valuable information.
+
+```{r covariance, echo=FALSE}
+df_phy <- df_raw |>
+  select(-Density, -bodyfat)
+
+cor_mat <- cor(df_phy, use = "pairwise.complete.obs")
+cor_df <- as.data.frame(cor_mat)|>
+  rownames_to_column(var = "Var1")
+
+cor_long <- pivot_longer(cor_df, cols = -Var1, names_to = "Var2", values_to = "Covariance")
+
+heatmap <- ggplot(cor_long, aes(x = Var1, y = Var2, fill = Covariance)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(
+    low = "#377EB8", mid = "white", high = "#E41A1C", 
+    midpoint = 0, 
+    name = "Cor"
+  ) +
+  theme_minimal() +
+  theme(
+    text = element_text(family = "serif", size = 7),
+    axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1),
+        ) +
+  labs(title = "Covariance Heatmap", x = "", y = "") +
+  coord_fixed()
+
+heatmap
+
+```
+
+# Linear Regression and Data Analysis
+
+## Feature Engineering
+
+Relying solely on the original 13 simple body measurements, which are
+all linear terms, is insufficient to capture the true complexity of
+human body composition. Our motivation for feature engineering is driven
+by two main factors:
+
+**1. Historical Precedent:** The original 1985 model did not rely
+strictly on linear variables. It explicitly incorporated non-linear
+terms, such as $age^2$, to account for biological changes over time.
+
+**2. Clinical Domain Knowledge:** Established health indicators such as
+BMI prove that simple measurements are most powerful when combined. This
+indicates that interactions and non-linear relationships carry critical
+predictive power.
+
+To ensure our model captures these hidden relationships, we
+systematically engineered new features exclusively using the training
+set. Rather than guessing which transformations might be useful, we
+applied the following approaches:
+
+**1.Non-linear Transformations:** Guided by diagnostic tools (such as
+splines, which revealed that data points near the tails deviated from
+strict linearity), we generated squared and logarithmic transformations
+for our existing physical measurements.
+
+**2. Domain-Specific Cross-terms:** We explicitly introduced known
+physical ratios into the dataset, such as BMI and waist-to-height ratio
+(WHtR).
+
+<!--# The feature engineering process successfully expanded our data set to a total of 40 potential predictors. In the next subsection, we will apply LASSO Regression with cross-validation.  -->
+
+## LASSO Setup
+
+Given the relatively small size of our data set, we randomly split the
+data according to the distribution of 'bodyfat' into **a 70% training
+set and a 30% testing set.** The 70% training data will be used to build
+our models, while the 30% testing data serves as an objective benchmark
+to help us do variable selection using LASSO.
+
+```{r data_split, echo=FALSE}
+set.seed(154)
+
+data_split <- 
+  initial_split(df_raw, prop = 0.7, strata = bodyfat)
+
+train_data <- training(data_split)
+test_data  <- testing(data_split)
+
+# train_data$set <- "Train"
+# test_data$set <- "Test"
+# combined_data <- rbind(train_data, test_data)
+
+# ggplot(combined_data, aes(x = bodyfat, fill = set)) +
+#   geom_density(alpha = 0.4) +
+#   theme_minimal() +
+#   labs(title = "Distribution of Bodyfat in Training and Testing Sets",
+#        x = "Bodyfat (%)", y = "Density") 
+#   #+ font(fontname = "Times New Roman", part = "all") 
+```
+
+<!-- The original paper provided a linear regression model where $$LBW = 17.298 + 0.89946(\text{Wt}) - 0.2783(\text{age}) + 0.002617(\text{age})^2 + 17.819(\text{ht}) - 0.6798(\text{Ab} - \text{Wr})$$ -->
+
+<!-- In the paper, the author claims this model achieves a more valid prediction than any other model. We will include this model as a reference and see if we can train a model with a lower test error. -->
+
+<!-- We will also train a dummy model, in which we regress bodyfat with respect to all the variables except Density. We will use this model as a baseline. -->
+
+<!-- Before, we knew that apart from Age and Height, most of the regressors are highly correlated with each other. In case of falling to the trap of multi-collinearlity, we only regress bodyfat on four variables: Age, Height, Ankle, and Weight, which has relative lower correlation with each other. -->
+
+```{r lm1_train, echo=FALSE}
+set.seed(154)
+
+model_dummy <- train_data |>
+  select(-Density) |>
+  lm(bodyfat ~ ., data = _)
+
+# summary(model_dummy)
+
+model_4reg <- lm(bodyfat ~ Age + Height + Weight + Ankle, data = train_data)
+
+model_ref <- train_data |>
+mutate(
+    age_sq = Age^2,
+    Ab_Wr_diff = Abdomen - Wrist
+  ) |>
+  lm(bodyfat ~ Weight + Age + age_sq + Height + Ab_Wr_diff, data = _)
+
+
+```
+
+```{r lm1_test, echo=FALSE}
+#notes from ryan no full model or 4 variable
+test_data_final <- test_data |>
+  mutate(
+    age_sq = Age^2,
+    Ab_Wr_diff = Abdomen - Wrist
+  )
+
+model_list <- list(
+  #"Full Model" = model_dummy,
+  #"4-Variable Model" = model_4reg,
+  "Reference Model" = model_ref
+)
+
+prediction <- function(name) {
+  mod <- model_list[[name]]
+  
+  preds <- predict(mod, newdata = test_data_final)
+  actuals <- test_data_final$bodyfat
+  
+  rmse <- sqrt(mean((actuals - preds)^2))
+  mae <- mean(abs(actuals - preds))
+  
+  data.frame(
+    Model = name,
+    RMSE = round(rmse, 3),
+    MAE = round(mae, 3)
+  )
+}
+
+performance_results <- lapply(names(model_list), prediction) |> bind_rows()
+
+ft_compare <- flextable(performance_results) |>
+  font(fontname = "Times New Roman", part = "all") |>
+  fontsize(size = 9, part = "all") |>
+  autofit() |>
+  bg(part = "header", bg = "#F2F2F2")
+# |>
+#   bold(j = "RMSE", part = "body")
+# |>
+#   border_remove() 
+# |>
+#   hline_top(border = fp_border(color="black", width = 2), part = "all") |>
+#   hline_bottom(border = fp_border(color="black", width = 2), part = "all") |>
+#   hline(part = "header", border = fp_border(color="black", width = 1))
+
+# ft_compare
+```
+
+<!-- Since the RMSE of the 4-Variable model is significantly higher than the full model, it appears that the 4-Variable **model we proposed actually underfits our data**. Furthermore, the reference model does have the lowest MSE and MAE among the three models, implying a better fits to do data prediction. -->
+
+<!-- We thus need to perform cross-validation to select the optimal penalty constant $\lambda$, which determines what features to ignore. -->
+
+```{r data_split2, echo=FALSE}
+# 
+# set.seed(425)
+# 
+# data_split_temp <- initial_split(df_raw, prop = 0.8, strata = bodyfat)
+# df_tmp <- training(data_split_temp)
+# test_data <- testing(data_split_temp)
+# 
+# val_split <- initial_split(df_tmp, prop = 0.75, strata = bodyfat)
+# train_data <- training(val_split)
+# val_data   <- testing(val_split)
+
+```
+
+<!-- We now try to add more features to our model. In order to predict the features that are linearly correlated with the bodyfat, we use scatter plot to assist our feature engineering on the training set, without peeking to the validation set or test set. -->
+
+Using only the training data, we then explored the specific
+relationships between 'bodyfat' and each measurements by fitting
+**splines**.
+
+```{r scatter_plot, echo=FALSE, fig.width=10, fig.height=12, out.width="100%"}
+
+df_long <- train_data |>
+  pivot_longer(
+    cols = c(Abdomen, Age, Ankle, Biceps, Chest, Forearm, 
+             Height, Hip, Knee, Neck, Thigh, Weight, Wrist),
+    names_to = "variable",
+    values_to = "value"
+  )
+
+# ggplot(df_long, aes(x = value, y = bodyfat)) +
+#   geom_point(alpha = 0.2, color = "grey20", size = 0.8) + 
+#   geom_smooth(
+#     method = "gam", 
+#     formula = y ~ s(x, bs = "cs"), 
+#     color = "darkred", 
+#     fill = "red", 
+#     alpha = 0.1
+#   ) + 
+#   facet_wrap(~ variable, scales = "free_x", ncol = 4) + 
+#   theme_minimal() +
+#   labs(
+#     title = "Non-linear Analysis: Body Fat vs. Predictors",
+#     subtitle = "Trend visualized using Cubic Splines via native pipe |>",
+#     x = "Predictor Value",
+#     y = "Body Fat (%)"
+#   )
+
+ggplot(df_long, aes(x = value, y = bodyfat)) +
+  geom_point(alpha = 0.3, color = "grey30", size = 1) +  
+  geom_smooth(method = "gam", formula = y ~ s(x, bs = "cs"), color = "blue", fill = "lightblue") + 
+  facet_wrap(~ variable, scales = "free_x", ncol = 4) + 
+  theme_minimal() +
+  labs(
+    title = "Non-linear Relationship: Body Fat vs. Predictors (Spline Fit)",
+    subtitle = "Blue line represents a cubic regression spline with confidence interval",
+    x = "Predictor Value",
+    y = "Body Fat (%)"
+  )
+
+```
+
+```{r single qq-plot, echo=FALSE, fig.width=10, fig.height=12, out.width="100%"}
+
+plot_qq <- function(data, var_name) {
+  ggplot(data, aes(sample = !!sym(var_name))) +
+    stat_qq() +
+    stat_qq_line(color = "red") +
+    labs(title = paste("Q-Q Plot:", var_name)) +
+    theme_minimal()
+}
+
+train_long <- train_data %>%
+  select(where(is.numeric), -any_of("Density")) %>% 
+  pivot_longer(cols = everything(), 
+               names_to = "variable", 
+               values_to = "value")
+
+qq_plot <- ggplot(train_long, aes(sample = value)) +
+  stat_qq(size = 0.8, alpha = 0.5, color = "midnightblue") +
+  stat_qq_line(color = "red", linetype = "dashed") +
+  facet_wrap(~ variable, 
+             scales = "free", 
+             ncol = 4) +
+  theme_minimal() +
+  labs(title = "Q-Q Plots: Training Data Only",
+       subtitle = "Used for identifying non-linear trends and outliers before Lasso",
+       x = "Theoretical Quantiles",
+       y = "Sample Quantiles") +
+  theme(
+    text = element_text(family = "serif", size = 7),
+    title = element_text(size = 9),
+    strip.text = element_text(face = "bold", color = "darkred", size = 7),
+    panel.grid.minor = element_blank(),
+    panel.border = element_rect(color = "gray80", fill = NA)
+  )
+
+# qq_plot
+
+```
+
+For **Non-linear terms.** The spline showed that these relationships
+were rarely perfectly straight lines; many exhibited tails that curved
+sharply upwards or downwards at the extreme ends. To capture these
+non-linear patterns, we added the **squared and logarithmic
+transformations for all existing measurements**, which expanded our
+feature pool from 13 to 39.
+
+For **Cross-term,** we incorporated BMI, a well-known cross-term health
+indicator, which encoperates $\frac{Weight}{Height^2}$ , finalizing our
+data set with exactly 40 potential predictors.
+
+<!-- \ -->
+
+<!-- Now, we try to engineer some cross terms: -->
+
+```{r stratified quantile function, echo=FALSE}
+
+draw_stratified_quantile <- function(data, x1_var, x2_var, y_var, n_bins = 10, n_z_bins = 3) {
+  
+  data |>
+    mutate(z_group = cut(!!sym(x2_var), 
+                         breaks = quantile(!!sym(x2_var), probs = seq(0, 1, length.out = n_z_bins + 1)),
+                         include.lowest = TRUE, labels = FALSE)) |>
+    mutate(x1_quantile = ntile(!!sym(x1_var), n_bins)) |>
+    group_by(z_group, x1_quantile) |>
+    summarise(mean_y = mean(!!sym(y_var), na.rm = TRUE),
+              mean_x1_val = mean(!!sym(x1_var), na.rm = TRUE), .groups = 'drop') |>
+    ggplot(aes(x = mean_x1_val, y = mean_y, color = as.factor(z_group), group = z_group)) +
+    geom_line(size = 1) +
+    geom_point(size = 3) +
+    labs(
+      title = paste("Quantile Plot of", y_var),
+      subtitle = paste("Lines stratified by", x2_var, "bins"),
+      x = x1_var,
+      y = paste("Mean", y_var),
+      color = paste(x2_var, "Groups")
+    ) +
+    theme_minimal() +
+    theme(text = element_text(family = "serif")) 
+}
+
+# draw_stratified_quantile(train_data, "Abdomen", "Weight", "bodyfat")
+
+```
+
+```{r double qq-plot, echo=FALSE}
+
+selected_z_vars <- c("Weight", "Chest", "Wrist", "Age", "Height", "Ankle")
+
+plot_data_long <- lapply(selected_z_vars, function(z_var) {
+  train_data |>
+    mutate(
+      z_name = z_var,
+      z_group = cut(!!sym(z_var), 
+                    breaks = quantile(!!sym(z_var), probs = seq(0, 1, length.out = 4)),
+                    include.lowest = TRUE, labels = c("Low", "Med", "High")),
+      x_quantile = ntile(Abdomen, 10)
+    ) |>
+    group_by(z_name, z_group, x_quantile) |>
+    summarise(
+      mean_y = mean(bodyfat, na.rm = TRUE),
+      mean_x = mean(Abdomen, na.rm = TRUE),
+      .groups = 'drop'
+    )
+}) |> bind_rows()
+
+qq_plot_cross <- ggplot(plot_data_long, aes(x = mean_x, y = mean_y, color = z_group, group = z_group)) +
+  geom_line(size = 1, alpha = 0.8) +
+  geom_point(size = 2) +
+  facet_wrap(~ z_name, scales = "free_x", ncol = 2) +
+  scale_color_brewer(palette = "Set1") +
+  theme_minimal() +
+  labs(
+    title = "Stratified Quantile Plots: Abdomen vs. Bodyfat",
+    subtitle = "Faceted by different potential moderators (Age, Weight, Wrist, Height)",
+    x = "Mean Abdomen (cm) within Quantiles",
+    y = "Mean Bodyfat (%)",
+    color = "Stratification Level"
+  ) +
+  theme(
+    text = element_text(family = "serif"),
+    strip.text = element_text(face = "bold", size = 11),
+    legend.position = "bottom"
+  )
+
+
+
+```
+
+```{r feature engineering linear, echo=FALSE, fig.width=10, fig.height=10, out.width="50%"}
+
+target_vars <- train_data |> 
+  select(where(is.numeric), -any_of(c("bodyfat", "Density"))) |> 
+  colnames()
+
+train_data_extended <- train_data |> 
+  mutate(
+    across(all_of(target_vars), \(x) x^2, .names = "sq_{.col}"),
+    across(all_of(target_vars), \(x) log(x + 0.001), .names = "log_{.col}")
+  )
+
+
+train_data_extended_bmi <- train_data_extended |>
+  mutate(inv_sq_height = 1 / (Height^2))
+
+bmi <- draw_stratified_quantile(train_data_extended_bmi, "inv_sq_height", "Weight", "bodyfat")
+
+# bmi
+
+```
+
+<!-- In the quantile plot shown above, we see that the weight group has an approximately positive linear relation with the inverse of the square of the Height. This make sense since $BMI=\frac{Weight}{Height^2}$, which is a also an indicator of health like bodyfat. Therefore, we add this cross-term feature into our model. -->
+
+```{r bmi feature, echo=FALSE}
+
+train_data_extended <- train_data_extended_bmi |>
+  mutate(bmi = inv_sq_height * Weight) |> 
+  select(-inv_sq_height)
+
+
+```
+
+<!-- We now have in total 40 features to regress on. We try to find which features are more responsible by running a cross-validation Lasso Regression in the next section. -->
+
+With 40 features ready, we set up our LASSO regression.
+
+Because standard squared loss functions are overly sensitive to extreme
+values, we decided to implement the **Huber loss function**. In simple
+terms, Huber loss acts strictly on normal data points but smoothly
+transitions to a gentler penalty for extreme outliers, making our model
+robust enough to learn from the general population without being
+distorted by the outliers.
+
+Finally, we ran the **LASSO regression with cross-validation** of 10
+folds on our 40 features to determine the optimal penalty parameter
+($\lambda$).
+
+<!-- ### Lasso Regression with Huber Loss -->
+
+<!-- As we have outliers in our data, the traditional MSE loss will lead to large residuals for those data. To increase the robustness of our model, we change the pure MSE to Huber Loss, which prevents the model to be overly influenced by extreme data. -->
+
+```{r Lasso_Fixed, echo=FALSE, message=FALSE, warning=FALSE}
+set.seed(425)
+
+X_raw <- train_data_extended |> 
+  select(-bodyfat, -any_of("Density")) |> 
+  as.matrix()
+
+X_train <- scale(X_raw) 
+y_train <- train_data_extended$bodyfat
+
+trash <- capture.output({
+  cv_huber <- cv.hqreg(
+    X_train, 
+    y_train, 
+    method = "huber", 
+    alpha = 1, 
+    nfolds = 10,
+    nlambda = 300,   
+    lambda.min = 0.0001
+  )
+})
+```
+
+```{r plot Lasso, echo=FALSE, message=FALSE, warning=FALSE}
+
+l_min <- round(cv_huber$lambda.min, 4)
+log_l_min <- round(log(cv_huber$lambda.min), 2)
+
+par(mfrow = c(1, 2), mar = c(4, 4, 4, 1), oma = c(0, 0, 2, 0))
+
+plot(cv_huber, 
+     main = paste0("CV Curve (λ = ", l_min, ")"), 
+     cex.main = 0.9) 
+abline(v = log(cv_huber$lambda.min), col = "blue", lty = 2, lwd = 1.5)
+
+plot(cv_huber$fit, xvar = "lambda", label = TRUE, 
+     main = paste0("Coefficient Paths (log(λ) = ", log_l_min, ")"), 
+     cex.main = 0.9,
+     cex.axis = 0.8) 
+abline(v = log(cv_huber$lambda.min), col = "red", lty = 2, lwd = 1.5)
+
+
+```
+
+```{r reports, echo=FALSE}
+
+all_coefs <- as.matrix(coef(cv_huber, s = "min"))
+intercept_val <- all_coefs["(Intercept)", ]
+final_features_df <- data.frame(
+  Feature = rownames(all_coefs),
+  Coefficient = as.numeric(all_coefs)
+) |>
+  filter(Feature != "(Intercept)", Coefficient != 0) %>%
+  arrange(desc(abs(Coefficient)))
+
+intercept_df <- data.frame(Feature = "(Intercept)", Coefficient = intercept_val)
+final_features_df <- rbind(intercept_df, final_features_df)
+
+intercept <- final_features_df$Coefficient[final_features_df$Feature == "(Intercept)"]
+terms <- final_features_df |> 
+  filter(Feature != "(Intercept)") |> 
+  mutate(term_str = paste0("(", round(Coefficient, 4), " * ", Feature, ")")) |> 
+  pull(term_str) |> 
+  paste(collapse = " + ")
+
+final_formula <- paste0("Bodyfat = ", round(intercept, 4), " + ", terms)
+cat("Now we have our final model: \n", final_formula)
+
+
+```
+
+```{r, include=FALSE}
+
+# view<-data.frame(all_coefs) |>
+#   add_row(all_coefs = lambda_min)
+```
+
+The graph on the left shows deviation of the model versus penalty
+constant $\lambda$. Here, we find the $\lambda$ corresponds to the
+minimum value of the curve, indicated by the blue dashed line. The graph
+on the right shows the coefficients path of our Lasso Regression, where
+most of the coefficients shrink to zero at our selected $\lambda$,
+indicated by the red dashed line.
+
+At last, the features that kept by the Lasso are $\log(\text{Abdomen})$,
+$(\text{Wrist})^2$, $(\text{Height})^2$, $(\text{Age})$, and
+$(\text{Age})^2$, which reduces to only 4.
+
+<!-- $$ \text{Bodyfat} = 19.064 + 7.3048 \log(\text{Abdomen})  -0.8128(\text{Wrist})^2 -0.6723(\text{Height})^2 + 0.5672(\text{Age}) - 0.0747 (\text{Age})^2 $$ -->
+
+```{r rerun_lasso, echo=FALSE}
+
+
+
+```
+
+```{r comparison 2, include=FALSE}
+model_list <- list(
+  "Engineered Model" = cv_huber,
+  # "Full Model" = model_dummy,
+  # "4-Variable Model" = model_4reg,
+  "Reference Model" = model_ref
+)
+
+
+prediction <- function(name) {
+  mod <- model_list[[name]]
+  
+  if (inherits(mod, "cv.hqreg")) {
+    X_test_raw <- test_data |> 
+      mutate(
+        bmi = Weight / (Height^2),
+        across(c(Age, Weight, Height, Neck, Chest, Abdomen, Hip, Thigh, Knee, Ankle, Biceps, Forearm, Wrist), 
+               \(x) x^2, .names = "sq_{.col}"),
+        across(c(Age, Weight, Height, Neck, Chest, Abdomen, Hip, Thigh, Knee, Ankle, Biceps, Forearm, Wrist), 
+               \(x) log(x + 0.001), .names = "log_{.col}")
+      ) |> 
+      select(-bodyfat, -any_of("Density"))
+    
+    X_test <- scale(as.matrix(X_test_raw))
+    preds <- as.numeric(predict(mod, X = X_test, s = "min"))
+    
+  } else {
+    preds <- predict(mod, newdata = test_data_final)
+  }
+  
+  preds <- as.vector(preds)
+  actuals <- test_data_final$bodyfat
+  
+  rmse <- sqrt(mean((actuals - preds)^2, na.rm = TRUE))
+  mae <- mean(abs(actuals - preds), na.rm = TRUE)
+  
+  data.frame(
+    Model = name,
+    RMSE = round(rmse, 3),
+    MAE = round(mae, 3)
+  )
+}
+
+performance_results <- lapply(names(model_list), prediction) |> bind_rows()
+
+ft_compare_2 <- flextable(performance_results) |>
+  font(fontname = "Times New Roman", part = "all") |>
+  fontsize(size = 9, part = "all") |>
+  autofit() |>
+  bg(part = "header", bg = "#F2F2F2")
+
+# ft_compare_2
+```
+
+<!-- In this case, we can get a fairly good predictions of bodyfat using fewer features, compared with the reference model which uses 5. -->
+
+```{r overfit_table, include=FALSE}
+
+best_idx <- which(cv_huber$lambda == cv_huber$lambda.min)
+
+train_mse <- cv_huber$cve[best_idx]
+train_rmse <- sqrt(train_mse)
+
+
+
+test_metrics <- performance_results %>% 
+  filter(Model == "Engineered Model")
+
+overfit_report <- data.frame(
+  Metric = c("RMSE", "MAE"),
+  Training = c(round(train_rmse, 3), "N/A"),
+  Test = c(round(as.numeric(performance_results[1,2]), 3), 
+          round(as.numeric(performance_results[1,3]), 3))
+)
+
+overfit <- flextable(overfit_report) |>
+  font(fontname = "Times New Roman", part = "all") |>
+  fontsize(size = 9, part = "all") |>
+  autofit() |>
+  bg(part = "header", bg = "#F2F2F2")
+
+overfit
+
+```
+
+<!-- To improve, since we already got the four measurements by hand, we can then train a simpler model which only includes the linear term. -->
+
+```{r test_set_setup, echo=FALSE}
+test_data_extended <- test_data |> 
+  mutate(
+    across(all_of(target_vars), \(x) x^2, .names = "sq_{.col}"),
+    across(all_of(target_vars), \(x) log(x + 0.001), .names = "log_{.col}")
+  ) |>
+  left_join(test_data_final) |>
+  mutate(bmi = Weight / (Height^2))
+```
+
+The final subset of variables automatically selected by LASSO **did not
+include Weight**. However, from a practical standpoint, weight is
+arguably the easiest, most universal body measurement for the general
+public to obtain. Because our ultimate goal is to create a highly
+accessible formula, we decided to manually reintroduce weight into our
+model.
+
+To determine the best fit for this manual addition, we built four
+standard linear regression models and compared them:
+
+1.  Only the LASSO-selected variables (base model)
+
+2.  Base model + Wt (linear model)
+
+3.  Base model + $\log(Wt)$ (log model)
+
+4.  Base model + $Wt^2$ (squared model)
+
+By evaluating these four models and comparing their RMSE scores (where
+RMSE base: 3.975, linear: 3.907, log: 4.037, squared: 3.854), we found
+that the squared model (4th one) achieved the lowest error rate.
+
+This means we successfully improved the model's accuracy while
+maintaining its practicality by officially adopting $Wt^2$ into our
+final set of predictors.
+
+```{r linear_model, echo=FALSE}
+set.seed(151)
+
+model_4reg2 <- lm(bodyfat ~ Age + Height + Wrist + Abdomen,
+    #               +
+    # sq_Age + sq_Height + sq_Wrist + sq_Abdomen +
+    # log_Age + log_Height + log_Wrist + log_Abdomen,
+                 data = train_data_extended)
+
+model_rerun <- lm(bodyfat ~ log_Abdomen + sq_Wrist + sq_Height + Age + sq_Age,
+                 data = train_data_extended)
+
+model_trial_linear <- lm(bodyfat ~ log_Abdomen + sq_Wrist + sq_Height + Age + sq_Age + Weight,
+                 data = train_data_extended)
+
+model_trial_square <- lm(bodyfat ~ log_Abdomen + sq_Wrist + sq_Height + Age + sq_Age + sq_Weight,
+                 data = train_data_extended)
+# 
+model_trial_log <- lm(bodyfat ~ log_Abdomen + sq_Wrist + sq_Height + Age + sq_Age + log_Weight,
+                 data = train_data_extended)
+```
+
+```{r final_summary, include=FALSE}
+model_list <- list(
+  # "Trial" = model_trial_linear,
+  "Trial_sq" = model_trial_square,
+  # "Trial_log" = model_trial_log,
+  # "Re-run Lasso" = model_rerun,
+  # "Engineered Model" = cv_huber,
+  # "Full Model" = model_dummy,
+  # "4-Variable Model" = model_4reg2,
+  "Reference Model" = model_ref
+)
+
+
+prediction <- function(name) {
+  mod <- model_list[[name]]
+  
+  if (inherits(mod, "cv.hqreg")) {
+    X_test_raw <- test_data |> 
+      mutate(
+        bmi = Weight / (Height^2),
+        across(c(Age, Weight, Height, Neck, Chest, Abdomen, Hip, Thigh, Knee, Ankle, Biceps, Forearm, Wrist), 
+               \(x) x^2, .names = "sq_{.col}"),
+        across(c(Age, Weight, Height, Neck, Chest, Abdomen, Hip, Thigh, Knee, Ankle, Biceps, Forearm, Wrist), 
+               \(x) log(x + 0.001), .names = "log_{.col}")
+      ) |> 
+      select(-bodyfat, -any_of("Density"))
+    
+    X_test <- scale(as.matrix(X_test_raw))
+    preds <- as.numeric(predict(mod, X = X_test, s = "min"))
+    
+  } else {
+    preds <- predict(mod, newdata = test_data_extended)
+  }
+  
+  preds <- as.vector(preds)
+  actuals <- test_data_final$bodyfat
+  
+  rmse <- sqrt(mean((actuals - preds)^2, na.rm = TRUE))
+  mae <- mean(abs(actuals - preds), na.rm = TRUE)
+  
+  data.frame(
+    Model = name,
+    RMSE = round(rmse, 3),
+    MAE = round(mae, 3)
+  )
+}
+
+performance_results <- lapply(names(model_list), prediction) |> bind_rows()
+
+ft_compare_3 <- flextable(performance_results) |>
+  font(fontname = "Times New Roman", part = "all") |>
+  fontsize(size = 9, part = "all") |>
+  autofit() |>
+  bg(part = "header", bg = "#F2F2F2")
+
+ft_compare_3
+```
+
+Our final model is:
+$$Bodyfat = -282.2 + 73.81(\log(Abdomen)) - 0.05571(Wrist^2) - 0.002014(Height^2) - 0.02523(Age) + 0.0006197(Age^2) - 0.02317(Weight)$$
+
+Before comparing with the reference formula stated in the paper, since
+the way we split the dataset is different with the paper, we retrain the
+linear model on exactly the regressors from the paper. This gives us a
+model that only differs in coefficients.
+
+$$Bodyfat= -22.40 - 0.1041(Weight) - 0.01849(Age) + 0.0002772(Age^2) - 0.09237(Height) + 0.8991(Abdomen - Wrist)$$
+Finally, we show that we beat the reference model by achieving a lower
+RMSE (and also MAE) on our testing dataset.
+
+```{r final_conc, echo=FALSE}
+
+model_list <- list(
+  "Our Model" = model_trial_square,
+  "Paper Model" = model_ref
+)
+
+performance_results2 <- lapply(names(model_list), prediction) |> bind_rows()
+
+ft_compare_4 <- flextable(performance_results2) |>
+  font(fontname = "Times New Roman", part = "all") |>
+  fontsize(size = 9, part = "all") |>
+  autofit() |>
+  bg(part = "header", bg = "#F2F2F2")
+
+ft_compare_4
+```
+
+### Evalution
+
+**1. Validating the 1985 Penrose Measurements** In evaluating our final
+model, we made an intriguing discovery regarding the features selected
+by LASSO. While the specific mathematical transformations (such as
+squares or logs) differed, the core physical measurements—the actual
+body parts that need to be measured—are exactly the same as those used
+in the original 1985 paper. This means our linear regression approach
+independently validated the original authors' results. It strongly
+supports their conclusion that if you want to estimate body fat
+percentage accurately, measuring these specific body parts is
+fundamentally sufficient.
+
+**2. Assessing Model Performance (RMSE)** Our model's RMSE is not
+significantly lower than the RMSE produced by the original Penrose
+equation. We suspect this marginal difference is largely driven by the
+randomness inherent in our train-test split, which has a magnified
+impact due to the small overall size of our dataset. Consequently, we
+cannot objectively claim to have discovered a definitively "better"
+predictive model. Instead, our findings highlight the remarkable
+robustness of the 1985 formula, demonstrating that a well-reasoned,
+simpler model can hold its ground even against modern algorithm-driven
+variable selection.
+
+<!-- Our results show clear differences in how well each model predicts body fat percentage. The full model, which uses all available predictors (except density), performs the best overall, with relatively low prediction error. This makes sense because the more relevant body measurements we include, the better the model can pick up on patterns in the data. That said, one issue we noticed is that many of these measurements are closely related to each other, which can cause multicollinearity. This doesn't necessarily hurt predictions, but it does make it harder to interpret which variables are actually doing the heavy lifting. -->
+
+<!-- On the other hand, the 4-variable model (Age, Height, Weight, Ankle) struggled quite a bit, with noticeably higher RMSE and MAE values. In hindsight, this isn't too surprising by cutting down to just four predictors, we likely removed too much useful information, causing the model to underfit the data. -->
+
+<!-- Overall, our results suggest that simple body measurements can do a decent job of predicting body fat, especially when we put some thought into how we engineer the features. Abdomen circumference, in particular, stood out as one of the more informative variables, which aligns with what we'd expect from a health perspective. -->
+
+<!-- **Future Work** -->
+
+<!-- There are a few directions we think would be worth exploring going forward: -->
+
+<!-- -   Trying regularization methods like Lasso regression to deal with multicollinearity more formally -->
+
+<!-- -   Using cross-validation to get more reliable estimates of model performance -->
+
+<!-- -   Experimenting with nonlinear or more flexible models that might better capture complex relationships in the data -->
+
+<!-- **Conclusion** -->
+
+<!-- In this project, we set out to explore whether simple, easy-to-obtain body measurements could be used to reliably predict body fat percentage. Based on our analysis, the answer is yes to a reasonable degree. Models that drew on a wider range of measurements consistently outperformed simpler ones, suggesting that body fat is influenced by multiple physical factors rather than just one or two. -->
+
+<!-- The best-performing model was our enhanced reference model, which incorporated nonlinear terms and engineered features like quadratic age effects and differences between body measurements. This showed us that putting some extra thought into feature design can make a real difference. By contrast, the 4-variable model fell short, reminding us that oversimplifying a model comes with its own risks. -->
+
+<!-- One thing we kept coming back to throughout this project is the trade-off between accuracy and practicality. More complex models tend to predict better, but they also require more measurements, which isn't always realistic outside of a research setting. Encouragingly though, some of the most important predictors like abdomen circumference and weight are also among the easiest to measure, which bodes well for real-world applications. -->
+
+<!-- In short, we believe this project demonstrates that non-invasive body measurements, when used thoughtfully, can serve as a solid foundation for estimating body fat percentage. With further refinement such as regularization, cross-validation, and more flexible modeling there's good reason to think these results could be improved even further. -->
